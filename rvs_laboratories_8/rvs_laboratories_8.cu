@@ -14,6 +14,34 @@ inline void gpuAssert(cudaError_t code, const char *file, int line,
   }
 }
 
+__global__ void histogramKernel(unsigned int *input, int length,
+                                unsigned int *bins) {
+  __shared__ unsigned int localBins[NUM_BINS];
+
+  // Обнуляем локальную гистограмму
+  for (int i = threadIdx.x; i < NUM_BINS; i += blockDim.x) {
+    localBins[i] = 0;
+  }
+  __syncthreads();
+
+  // Обрабатываем вход
+  int globalID = blockIdx.x * blockDim.x + threadIdx.x;
+  int stride = blockDim.x * gridDim.x;
+
+  for (int i = globalID; i < length; i += stride) {
+    unsigned int val = input[i];
+    if (val < NUM_BINS) {
+      atomicAdd(&localBins[val], 1);
+    }
+  }
+  __syncthreads();
+
+  // Сливаем в глобальную память
+  for (int i = threadIdx.x; i < NUM_BINS; i += blockDim.x) {
+    atomicAdd(&bins[i], localBins[i]);
+  }
+}
+
 int main(int argc, char *argv[]) {
   wbArg_t args;
   int inputLength;
@@ -34,12 +62,19 @@ int main(int argc, char *argv[]) {
   wbLog(TRACE, "The number of bins is ", NUM_BINS);
 
   wbTime_start(GPU, "Allocating GPU memory.");
-  //@@ Выделите память GPU
+  CUDA_CHECK(cudaMalloc((void **)&deviceInput,
+                        inputLength * sizeof(unsigned int)));
+  CUDA_CHECK(cudaMalloc((void **)&deviceBins,
+                        NUM_BINS * sizeof(unsigned int)));
+  CUDA_CHECK(cudaMemset(deviceBins, 0, NUM_BINS * sizeof(unsigned int)));
   CUDA_CHECK(cudaDeviceSynchronize());
+
   wbTime_stop(GPU, "Allocating GPU memory.");
 
   wbTime_start(GPU, "Copying input memory to the GPU.");
-  //@@ Скопируйте память с хоста на GPU
+  CUDA_CHECK(cudaMemcpy(deviceInput, hostInput,
+                        inputLength * sizeof(unsigned int),
+                        cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaDeviceSynchronize());
   wbTime_stop(GPU, "Copying input memory to the GPU.");
 
@@ -47,16 +82,27 @@ int main(int argc, char *argv[]) {
   // ----------------------------------------------------------
   wbLog(TRACE, "Launching kernel");
   wbTime_start(Compute, "Performing CUDA computation");
-  //@@ Выполните вычисления в ядре
+
+  int blockSize = 256;
+  int gridSize = (inputLength + blockSize - 1) / blockSize;
+
+  histogramKernel<<<gridSize, blockSize>>>(
+      deviceInput, inputLength, deviceBins);
+
+  CUDA_CHECK(cudaDeviceSynchronize());
+
   wbTime_stop(Compute, "Performing CUDA computation");
 
   wbTime_start(Copy, "Copying output memory to the CPU");
-  //@@ Скопируйте память обратно с GPU на хост
+  CUDA_CHECK(cudaMemcpy(hostBins, deviceBins,
+                        NUM_BINS * sizeof(unsigned int),
+                        cudaMemcpyDeviceToHost));
   CUDA_CHECK(cudaDeviceSynchronize());
   wbTime_stop(Copy, "Copying output memory to the CPU");
 
   wbTime_start(GPU, "Freeing GPU Memory");
-  //@@ Освободите память GPU
+  CUDA_CHECK(cudaFree(deviceInput));
+  CUDA_CHECK(cudaFree(deviceBins));
   wbTime_stop(GPU, "Freeing GPU Memory");
 
   // Проверка корректности результатов

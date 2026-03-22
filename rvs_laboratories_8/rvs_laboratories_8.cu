@@ -1,6 +1,6 @@
 #include "wb.h"
 
-#define NUM_BINS 4096
+#define NUM_BINS 128
 
 #define CUDA_CHECK(ans)                                                   \
   { gpuAssert((ans), __FILE__, __LINE__); }
